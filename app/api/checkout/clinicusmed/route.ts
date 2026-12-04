@@ -13,47 +13,33 @@
 //   CLINICUSMED_SITE_URL       (ex: https://clinicusmed.com.br)
 
 import { NextRequest, NextResponse } from "next/server";
-import {
-  obterTabelaPrecos,
-  planosQueDaoDescontoFinal,
-  ehPlanoDeRenovacao,
-  type ProdutoPreco,
-} from "@/lib/clinicusmed-precos";
+import { obterTabelaPrecos, planosQueDaoDescontoFinal, type ProdutoPreco } from "@/lib/clinicusmed-precos";
 import { supabase } from "@/lib/supabase-server";
 
 /**
- * Preço de cada plano para ESTE e-mail. Duas variações hoje:
+ * Preço de cada plano para ESTE e-mail.
  *
- *   • Pacote Finais — quem já tem o Pacote P2 (ou P1 + P2) ativo do mesmo
- *     semestre paga precoComP2.
- *   • Plano Semestral Premium, durante a promoção de renovação — quem já tem
- *     qualquer outro pacote de semestre ativo paga precoRenovacao.
+ * Hoje só o Pacote Finais varia por e-mail: quem já tem o Pacote P2 (ou
+ * P1 + P2) ativo do mesmo semestre paga precoComP2. Promoção por tempo não
+ * entra aqui — ela já vem embutida no preço da tabela, igual para todos.
  *
  * Se a consulta falhar, cobra o preço normal (nunca menos).
  */
 async function precosParaEmail(email: string, planos: string[], tabela: Map<string, ProdutoPreco>): Promise<Map<string, number>> {
   const precos = new Map(planos.map((p) => [p, tabela.get(p)!.preco]));
-  const alvosFinal = planos.filter((p) => typeof tabela.get(p)?.precoComP2 === "number" && planosQueDaoDescontoFinal(p));
-  const alvosRenov = planos.filter((p) => typeof tabela.get(p)?.precoRenovacao === "number");
-  if (!alvosFinal.length && !alvosRenov.length) return precos;
+  const alvos = planos.filter((p) => typeof tabela.get(p)?.precoComP2 === "number" && planosQueDaoDescontoFinal(p));
+  if (!alvos.length) return precos;
+  const exigidos = [...new Set(alvos.flatMap((p) => planosQueDaoDescontoFinal(p)!))];
   try {
-    // Uma consulta só: todos os pacotes de semestre ativos deste e-mail.
     const { data, error } = await supabase
-      .from("access_sync")
-      .select("plano")
-      .eq("email", email)
-      .eq("ativo", true)
-      .like("plano", "semestre-%-pacote-%");
+      .from("access_sync").select("plano").eq("email", email).eq("ativo", true).in("plano", exigidos);
     if (error) throw error;
     const tem = new Set(((data as { plano: string }[]) || []).map((r) => r.plano));
-    for (const p of alvosFinal) {
+    for (const p of alvos) {
       if (planosQueDaoDescontoFinal(p)!.some((q) => tem.has(q))) precos.set(p, tabela.get(p)!.precoComP2!);
     }
-    for (const p of alvosRenov) {
-      if ([...tem].some((q) => ehPlanoDeRenovacao(q, p))) precos.set(p, tabela.get(p)!.precoRenovacao!);
-    }
   } catch (e) {
-    console.error("Não foi possível conferir as compras do aluno para aplicar desconto (cobrando preço normal):", e);
+    console.error("Não foi possível conferir o Pacote P2 para o desconto do Pacote Finais (cobrando preço normal):", e);
   }
   return precos;
 }

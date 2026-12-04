@@ -36,7 +36,7 @@ const CATALOGO = {
         { nome: "Em Breve", etapas: { P1: { disponivel: false, resumo: { disponivel: false, preco: 9 } }, P2: null } },
       ],
       pacotes: {
-        premium: { disponivel: true, preco: 149, precoRenovacao: 129, renovacaoAte: "2026-12-31" },
+        premium: { disponivel: true, preco: 149 },
         p2: { disponivel: false, preco: 44.9 },
         final: { disponivel: true, preco: 44.9, precoComP2: 34.9 },
       },
@@ -44,7 +44,7 @@ const CATALOGO = {
     {
       slug: "semestre-02",
       materias: [{ nome: "Anatomía II", etapas: {} }],
-      pacotes: { premium: { disponivel: true, preco: 149, precoRenovacao: 129, renovacaoAte: "2026-12-31" } },
+      pacotes: { premium: { disponivel: true, preco: 149, precoPromo: 129.9, promoAte: "2026-12-31" } },
     },
     { slug: "semestre-04", materias: [{ nome: "Fisiología II CDE", etapas: {} }], pacotes: {} },
     { slug: "semestre-05", materias: [], pacotes: {} },
@@ -447,75 +447,65 @@ test("Pacote Finais: webhook não aceita valor com desconto sem o checkout ter d
   assert.equal((await w.json()).acessoLiberado, false);
 });
 
-// ---------- Promoção de renovação do Plano Semestral Premium ----------
-const RENOV = { email: "aluno@teste.com", nome: "Aluno", plano: "semestre-02-pacote-premium", itemNome: "Plano Semestral" };
+// ---------- Promoção por tempo do Plano Semestral Premium ----------
+const PROMO = { email: "aluno@teste.com", nome: "Aluno", plano: "semestre-02-pacote-premium", itemNome: "Plano Semestral" };
 
-test("Renovação: aluno novo (sem compra nenhuma) paga os R$ 149", async () => {
-  const r = await checkoutPOST(reqCheckout({ ...RENOV, preco: 129 }));
+test("Promoção: qualquer pessoa paga R$ 129,90, sem precisar ter comprado antes", async () => {
+  const r = await checkoutPOST(reqCheckout({ ...PROMO, preco: 149 }));
   assert.equal(r.status, 200);
-  assert.equal(preferenciaCriada.items[0].unit_price, 149);
-  assert.equal(preferenciaCriada.metadata.preco_esperado, 149);
+  assert.equal(preferenciaCriada.items[0].unit_price, 129.9);
+  assert.equal(preferenciaCriada.metadata.preco_esperado, 129.9);
 });
 
-test("Renovação: quem já tem qualquer pacote de semestre ativo paga R$ 129 e o webhook libera", async () => {
+test("Promoção: quem já é aluno paga o mesmo preço e o webhook libera", async () => {
   accessSync = [{ email: "aluno@teste.com", plano: "semestre-01-pacote-premium", ativo: true }];
-  const r = await checkoutPOST(reqCheckout(RENOV));
+  const r = await checkoutPOST(reqCheckout(PROMO));
   assert.equal(r.status, 200);
-  assert.equal(preferenciaCriada.items[0].unit_price, 129);
-  assert.equal(preferenciaCriada.metadata.preco_esperado, 129);
-  pagamentoMP = { id: 401, status: "approved", currency_id: "BRL", transaction_amount: 129, metadata: preferenciaCriada.metadata };
+  assert.equal(preferenciaCriada.items[0].unit_price, 129.9);
+  pagamentoMP = { id: 401, status: "approved", currency_id: "BRL", transaction_amount: 129.9, metadata: preferenciaCriada.metadata };
   const w = await webhookPOST(reqWebhook("401"));
   assert.equal((await w.json()).acessoLiberado, true);
   assert.ok(accessSync.some((l) => l.plano === "semestre-02-pacote-premium" && l.ativo === true));
 });
 
-test("Renovação: vale qualquer tipo de pacote; não vale compra inativa, de outro e-mail, nem o mesmo plano", async () => {
-  for (const plano of ["semestre-01-pacote-p1", "semestre-01-pacote-p2", "semestre-01-pacote-p1p2",
-                       "semestre-01-pacote-p2final", "semestre-01-pacote-final", "semestre-04-pacote-premium-cde"]) {
-    accessSync = [{ email: "aluno@teste.com", plano, ativo: true }];
-    await checkoutPOST(reqCheckout(RENOV));
-    assert.equal(preferenciaCriada.items[0].unit_price, 129, plano);
-  }
-  for (const linha of [
-    { email: "aluno@teste.com", plano: "semestre-01-pacote-premium", ativo: false },
-    { email: "outro@teste.com", plano: "semestre-01-pacote-premium", ativo: true },
-    { email: "aluno@teste.com", plano: "semestre-02-pacote-premium", ativo: true },
-    { email: "aluno@teste.com", plano: "semestre-02-pacote-premium-cde", ativo: true },
-    { email: "aluno@teste.com", plano: "semestre-01-histologia-i-p1-combo", ativo: true },
-  ]) {
-    accessSync = [linha];
-    await checkoutPOST(reqCheckout(RENOV));
-    assert.equal(preferenciaCriada.items[0].unit_price, 149, JSON.stringify(linha));
-  }
-});
-
-test("Renovação: se a consulta ao Supabase falhar, cobra o preço normal (nunca menos)", async () => {
-  accessSync = [{ email: "aluno@teste.com", plano: "semestre-01-pacote-premium", ativo: true }];
-  supabaseFalhaGET = true;
-  const r = await checkoutPOST(reqCheckout(RENOV));
+test("Promoção: o navegador não consegue pagar menos que o preço promocional", async () => {
+  const r = await checkoutPOST(reqCheckout({ ...PROMO, preco: 0.01 }));
   assert.equal(r.status, 200);
-  assert.equal(preferenciaCriada.items[0].unit_price, 149);
+  assert.equal(preferenciaCriada.items[0].unit_price, 129.9);
 });
 
-test("Renovação: depois de 31/12/2026 a promoção acaba e volta a R$ 149", () => {
+test("Promoção: o Supabase fora do ar não muda o preço (não depende de consulta)", async () => {
+  supabaseFalhaGET = true;
+  const r = await checkoutPOST(reqCheckout(PROMO));
+  assert.equal(r.status, 200);
+  assert.equal(preferenciaCriada.items[0].unit_price, 129.9);
+});
+
+test("Promoção: depois de 31/12/2026 acaba sozinha e volta a R$ 149", () => {
   const dentro = precos.montarTabelaPrecos(CATALOGO as any, new Date("2026-12-31T23:00:00Z"));
-  assert.equal(dentro.get("semestre-02-pacote-premium")?.precoRenovacao, 129);
+  assert.equal(dentro.get("semestre-02-pacote-premium")?.preco, 129.9);
+  assert.equal(dentro.get("semestre-02-pacote-premium")?.precoDe, 149);
   const fora = precos.montarTabelaPrecos(CATALOGO as any, new Date("2027-01-01T12:00:00Z"));
-  assert.equal(fora.get("semestre-02-pacote-premium")?.precoRenovacao, undefined);
   assert.equal(fora.get("semestre-02-pacote-premium")?.preco, 149);
+  assert.equal(fora.get("semestre-02-pacote-premium")?.precoDe, undefined);
 });
 
-test("Renovação: a promoção não encosta nos outros produtos", () => {
+test("Promoção: não encosta nos outros produtos", () => {
   const t = precos.montarTabelaPrecos(CATALOGO as any, new Date("2026-12-04T12:00:00Z"));
-  assert.equal(t.get("semestre-01-pacote-final")?.precoRenovacao, undefined);
-  assert.equal(t.get("semestre-01-histologia-i-p1-combo")?.precoRenovacao, undefined);
-  assert.equal(t.get("semestre-01-02-pacote-anual")?.precoRenovacao, undefined);
+  assert.equal(t.get("semestre-01-pacote-final")?.preco, 44.9);
+  assert.equal(t.get("semestre-01-pacote-final")?.precoDe, undefined);
+  assert.equal(t.get("semestre-01-histologia-i-p1-combo")?.precoDe, undefined);
+  assert.equal(t.get("semestre-01-02-pacote-anual")?.precoDe, undefined);
 });
 
-test("Renovação: no carrinho, só o Premium cai de preço", async () => {
-  accessSync = [{ email: "aluno@teste.com", plano: "semestre-01-pacote-p1", ativo: true }];
+test("Promoção: vale igual na chave -cde", () => {
+  const t = precos.montarTabelaPrecos(CATALOGO as any, new Date("2026-12-04T12:00:00Z"));
+  assert.equal(t.get("semestre-02-pacote-premium-cde")?.preco, 129.9);
+});
+
+test("Promoção: no carrinho, só o Premium está promocional", async () => {
   const itens = ["semestre-02-pacote-premium", "semestre-01-histologia-i-p1-combo"];
   const r = await checkoutPOST(reqCheckout({ email: "aluno@teste.com", nome: "A", plano: itens[0], itemNome: "Pedido", planos: itens }));
   assert.equal(r.status, 200);
-  assert.equal(preferenciaCriada.metadata.preco_esperado, 129 + 12.9);
+  assert.equal(preferenciaCriada.metadata.preco_esperado, 129.9 + 12.9);
 });

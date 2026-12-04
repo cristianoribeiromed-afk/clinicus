@@ -14,8 +14,8 @@
 //       preço = materia.comboGeralPreco (se comboGeralDisponivel)
 //   • Pacote do semestre <semestre>-pacote-<tipo>[-cde]
 //       preço = semestre.pacotes[tipo].preco (se disponivel)
-//       Premium: quem já tem um pacote de semestre ativo paga
-//       pacotes.premium.precoRenovacao até pacotes.premium.renovacaoAte
+//       Em promoção: enquanto hoje <= pacotes[tipo].promoAte, o preço
+//       cobrado é pacotes[tipo].precoPromo (vale para todo mundo).
 //   • Plano Anual        semestre-AA-BB-pacote-anual[-cde]
 //       preço = anuais.precoLancamento até anuais.lancamentoAte (inclusive,
 //       horário de Brasília); depois, anuais.preco
@@ -46,9 +46,9 @@ type Semestre = {
       disponivel?: boolean;
       preco?: number | null;
       precoComP2?: number | null;
-      // Promoção de renovação do Plano Semestral Premium
-      precoRenovacao?: number | null;
-      renovacaoAte?: string | null;
+      // Promoção por tempo: vale para qualquer comprador até promoAte.
+      precoPromo?: number | null;
+      promoAte?: string | null;
     } | null
   > | null;
 };
@@ -71,27 +71,10 @@ export type ProdutoPreco = {
   // do mesmo semestre. Quem decide se o desconto vale é o servidor, olhando
   // as compras ativas do e-mail (ver planosQueDaoDescontoFinal).
   precoComP2?: number;
-  // Só no Premium, durante a promoção: preço para quem já é aluno e está
-  // renovando. Quem decide é o servidor (ver ehPlanoDeRenovacao).
-  precoRenovacao?: number;
+  // Preço cheio, quando o pacote está em promoção. Só para mostrar riscado:
+  // o que se cobra é sempre `preco`.
+  precoDe?: number;
 };
-
-/** O plano comprado é um Premium de semestre, elegível à promoção de renovação? */
-export function ehPremiumDeSemestre(plano: string): boolean {
-  return /^semestre-\d+-pacote-premium(-cde)?$/.test(plano);
-}
-
-/**
- * Um plano já ativo no e-mail dá direito ao preço de renovação? Vale qualquer
- * pacote de semestre (p1, p2, p1p2, p2final, final ou premium), de qualquer
- * semestre — menos o próprio plano que está sendo comprado agora.
- */
-export function ehPlanoDeRenovacao(planoAtivo: string, planoComprado: string): boolean {
-  if (planoAtivo === planoComprado) return false;
-  const semBase = (p: string) => p.replace(/-cde$/, "");
-  if (semBase(planoAtivo) === semBase(planoComprado)) return false;
-  return /^semestre-\d+-pacote-(p1|p2|p1p2|p2final|final|premium)(-cde)?$/.test(planoAtivo);
-}
 
 /**
  * Pacote Finais do semestre: devolve os pacotes que dão direito ao preço com
@@ -164,24 +147,23 @@ export function montarTabelaPrecos(catalogo: Catalogo, agora = new Date()): Map<
       if (!p || !p.disponivel || !precoValido(p.preco)) continue;
       // A loja gera a mesma chave com e sem o sufixo -cde, pelo mesmo preço.
       const comP2 = tipo === "final" && precoValido(p.precoComP2) && p.precoComP2 < p.preco ? p.precoComP2 : undefined;
-      // Promoção de renovação: só no Premium, só dentro da validade, e só se
-      // for mesmo mais barato que o preço cheio.
-      const ateRenov = (p.renovacaoAte || "").trim();
-      const renov =
-        tipo === "premium" &&
-        precoValido(p.precoRenovacao) &&
-        p.precoRenovacao < p.preco &&
-        /^\d{4}-\d{2}-\d{2}$/.test(ateRenov) &&
-        hojeBrasilia(agora) <= ateRenov
-          ? p.precoRenovacao
-          : undefined;
+      // Promoção por tempo: enquanto não passar de promoAte, o preço do
+      // pacote É o preço promocional, para qualquer comprador. Fora da
+      // validade (ou se a promo for mais cara), volta sozinho ao cheio.
+      const ate = (p.promoAte || "").trim();
+      const emPromo =
+        precoValido(p.precoPromo) &&
+        p.precoPromo < p.preco &&
+        /^\d{4}-\d{2}-\d{2}$/.test(ate) &&
+        hojeBrasilia(agora) <= ate;
+      const cobrado = emPromo ? (p.precoPromo as number) : p.preco;
       for (const plano of [`${sem.slug}-pacote-${tipo}`, `${sem.slug}-pacote-${tipo}-cde`]) {
         tabela.set(plano, {
           plano,
-          preco: p.preco,
+          preco: cobrado,
           tipo: "pacote",
           ...(comP2 !== undefined ? { precoComP2: comP2 } : {}),
-          ...(renov !== undefined ? { precoRenovacao: renov } : {}),
+          ...(emPromo ? { precoDe: p.preco } : {}),
         });
       }
     }
